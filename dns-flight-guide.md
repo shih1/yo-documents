@@ -139,7 +139,63 @@ Cloudflare sets up the required MX + SPF records automatically when you enable E
 
 ---
 
-## 8. API Tokens, OAuth & Your Airgap
+## 8. Running Your Own Email Server (And Why Email ≠ Texting)
+
+People often assume email works like texting (SMS / iMessage) or like hosting a website. It's actually a completely different beast.
+
+### Why email is fundamentally different from texting
+- **Texting (SMS / iMessage / WhatsApp)** is a **walled garden**. Your phone talks to a single central company (Apple, Meta, or your cell carrier). You cannot spin up your own SMS server on a laptop and text a stranger's iPhone.
+- **Email** is an **open, federated protocol** from the 1970s–80s. There is no central "Email Company." Gmail, Outlook, Proton, and a Raspberry Pi in your closet are all peers speaking the exact same open rules — anyone can run a mail server and exchange mail with anyone else on Earth.
+
+### How an email server actually works (2 protocols, not 1)
+A web server only speaks one protocol (HTTP). A full email server has to speak **two completely different protocols** for two different jobs:
+
+1. **SMTP (*Simple Mail Transfer Protocol* — ports `25`, `465`, `587`):** The **postal truck** that moves mail *between servers* (and accepts outgoing mail from your phone).
+   - It is **store-and-forward**: if your server goes offline for an hour, Gmail doesn't immediately bounce the email — it queues it and keeps retrying for 48–72 hours.
+2. **IMAP (*Internet Message Access Protocol* — port `993`):** The **mailbox reader** that lets your iPhone's Mail app sync folders, read/unread flags, and drafts from your server. *(The older version was POP3, which just downloaded mail and deleted it off the server.)*
+
+```mermaid
+flowchart LR
+    Friend["Friend on Gmail"] -->|"1. SMTP (port 25)"| MTA["Your MTA (e.g. Postfix / Stalwart)"]
+    MTA -->|"2. Spam check"| Spam["Spam Filter (Rspamd)"]
+    Spam -->|"3. Save to disk"| Store["Mailbox Storage (Maildir)"]
+    Store <-->|"4. IMAP (port 993)"| Phone["Your iPhone Mail App"]
+    Phone -->|"5. Submit outgoing (port 587)"| MTA
+    MTA -->|"6. Sign DKIM + SMTP (port 25)"| Gmail["Gmail's MX Server"]
+```
+
+### The 4 pieces inside a self-hosted mail server
+If you run your own mail server on a Linux VPS (virtual private server), it's usually made of four pieces — or a modern all-in-one bundle that installs them together:
+- **MTA (Mail Transfer Agent):** Talks SMTP to the internet (e.g., **Postfix**).
+- **MDA / IMAP Server:** Stores messages on disk and serves them to your phone/laptop (e.g., **Dovecot**).
+- **Spam & Signing Engine:** Blocks incoming spam and stamps outgoing mail with your **DKIM** signature (e.g., **Rspamd**).
+- **Webmail (optional):** Browser inbox like **Roundcube** or **SnappyMail**.
+
+> [!TIP]
+> Nobody wires these up by hand anymore unless they're learning Linux for fun. Modern all-in-one stacks like **Stalwart** (single Rust binary), **Mail-in-a-Box**, **Mailcow**, or **Mailu** set up all four pieces automatically.
+
+### The catch: why self-hosting email is famously hard
+Running the software takes 20 minutes. **Getting Gmail and Outlook to trust your server** is the real boss fight:
+
+1. **Port 25 is blocked almost everywhere:** Outbound server-to-server email uses port `25`. Home ISPs (Comcast, AT&T, etc.) and many cloud providers block port `25` by default to stop hacked devices from blasting spam. You need a VPS host that allows port `25` (like Hetzner, BuyVM, or Vultr/Linode after a support ticket).
+2. **Reverse DNS (PTR record):** For websites, DNS only goes forward (`chris-shih.com → 1.2.3.4`). For email, Gmail checks **backwards** too: *"Does `1.2.3.4` point back to `mail.chris-shih.com`?"* You have to configure this **PTR record** inside your VPS provider's dashboard — if it doesn't match, Gmail often rejects your mail immediately.
+3. **IP Reputation:** A brand-new VPS IP has zero history (or worse, a spammer rented it last month). Even with perfect SPF, DKIM, and DMARC, Microsoft and Gmail may silently drop your first emails into Spam until your IP builds a clean track record.
+4. **You're now on call:** Unlike your static blog (which Cloudflare keeps online forever for $0), if your VPS disk fills up or crashes, your inbox stops receiving mail until you fix it.
+
+### The 3 realistic tiers for `mail@chris-shih.com`
+
+| Tier | How It Works | Cost | Effort / Deliverability |
+|---|---|---|---|
+| **1. Forwarding (our plan)** | Cloudflare Email Routing → Gmail | **$0/mo** | Zero maintenance; receive-only |
+| **2. Self-host + SMTP Relay** | Run your own inbox (Stalwart/Mailcow), but send outgoing mail through a trusted relay (Amazon SES, Postmark, Resend) | **~$5/mo** | Great learning project; skips the Gmail spam-folder nightmare |
+| **3. Full Self-Hosted** | Your own VPS with port `25` open, PTR record, SPF/DKIM/DMARC, backups | **~$5/mo** | Maximum sovereignty & fun to learn, but you manage deliverability & uptime |
+
+> [!IMPORTANT]
+> If you ever want to try self-hosting email as a weekend project, **Tier 2 (self-host + SMTP relay)** is the sweet spot: you own your entire inbox and learn how SMTP/IMAP/DKIM work, without fighting Gmail's spam filters on a fresh VPS IP.
+
+---
+
+## 9. API Tokens, OAuth & Your Airgap
 
 This is the part you intuited with *"for the airgap"*:
 
@@ -150,7 +206,7 @@ This is the part you intuited with *"for the airgap"*:
 
 ---
 
-## 9. Quick Glossary
+## 10. Quick Glossary
 
 - **Registrar:** Company where you buy/renew a domain name (Porkbun).
 - **DNS:** Phonebook mapping domain names to IPs/services (Cloudflare).
@@ -160,12 +216,13 @@ This is the part you intuited with *"for the airgap"*:
 - **Static Site:** Pre-built HTML/CSS/JS files with no backend server or database.
 - **Wrangler:** Cloudflare's command-line tool that uploads `dist/` to Cloudflare Pages.
 - **TLS / HTTPS:** Encryption + identity certificate for secure web traffic.
-- **MX / TXT:** DNS records used for email delivery (MX) and anti-spam verification (TXT).
+- **MX / TXT / PTR:** DNS records for mail routing (MX), anti-spam rules (TXT), and reverse IP-to-domain checks (PTR).
+- **SMTP / IMAP:** The two email protocols — SMTP moves mail between servers; IMAP syncs your inbox to your phone/laptop.
 - **Scoped API Token:** A restricted password that only grants one narrow permission (like Pages deploy).
 
 ---
 
-## 10. Post-Flight iPhone Checklist (4 Steps)
+## 11. Post-Flight iPhone Checklist (4 Steps)
 
 Whenever you're back online and ready to go live:
 1. **Cloudflare API Token (iPhone):** Create a Custom Token with just **Account → Cloudflare Pages → Edit** and paste it to me so I deploy `chris-shih`.
